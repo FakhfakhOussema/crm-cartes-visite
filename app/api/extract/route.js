@@ -1,23 +1,27 @@
 import { extractCard } from "@/lib/extraction-cascade";
 import { EXTRACTED_FIELDS } from "@/lib/extraction-shared";
 
-// The cascade (Gemini with retries, then OpenRouter) can take up to 58 s.
+// The cascade (Gemini, then Groq, then OpenRouter) can take up to 55 s.
 export const maxDuration = 60;
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 // Image formats accepted by the Gemini API.
 const SUPPORTED_TYPES = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
 
-function fail(error, status) {
-  return Response.json({ success: false, error }, { status });
+function fail(error, status, attempts = []) {
+  return Response.json({ success: false, error, attempts }, { status });
 }
 
 export async function POST(request) {
   // Keys are read here only, server side: they are never sent to the browser.
-  const geminiApiKey = process.env.GEMINI_API_KEY;
-  const openrouterApiKey = process.env.OPENROUTER_API_KEY;
-  if (!geminiApiKey && !openrouterApiKey) {
-    console.error("[extract] Neither GEMINI_API_KEY nor OPENROUTER_API_KEY is defined");
+  // trim(): a space or line break pasted with the key in Vercel would make it invalid.
+  const apiKeys = {
+    gemini: process.env.GEMINI_API_KEY?.trim(),
+    groq: process.env.GROQ_API_KEY?.trim(),
+    openrouter: process.env.OPENROUTER_API_KEY?.trim(),
+  };
+  if (!Object.values(apiKeys).some(Boolean)) {
+    console.error("[extract] None of GEMINI_API_KEY, GROQ_API_KEY and OPENROUTER_API_KEY is defined");
     return fail("Automatic analysis is not configured on the server.", 500);
   }
 
@@ -41,8 +45,7 @@ export async function POST(request) {
   let result;
   try {
     result = await extractCard({
-      geminiApiKey,
-      openrouterApiKey,
+      apiKeys,
       mimeType: image.type,
       base64: Buffer.from(await image.arrayBuffer()).toString("base64"),
       // If the user closes the window during the analysis, we stop querying the providers.
@@ -55,7 +58,7 @@ export async function POST(request) {
   }
 
   if (result.aborted) return fail("Request cancelled.", 499);
-  if (!result.ok) return fail(result.error, result.status);
+  if (!result.ok) return fail(result.error, result.status, result.attempts);
 
   // Everything is empty: unreadable or blurry image, or not a business card.
   if (EXTRACTED_FIELDS.every((field) => result.data[field] === "")) {
@@ -63,9 +66,17 @@ export async function POST(request) {
     return fail(
       "No readable information on this image. Check that it is a sharp, well-lit business card.",
       422,
+      result.attempts,
     );
   }
 
-  // `source` ("gemini" or "openrouter"): debugging information, ignored by the interface.
-  return Response.json({ success: true, data: result.data, source: result.source });
+  // `source` ("gemini", "groq" or "openrouter"), `model` and `attempts` (the models that failed before it): shown
+  // in the confirmation form.
+  return Response.json({
+    success: true,
+    data: result.data,
+    source: result.source,
+    model: result.model,
+    attempts: result.attempts,
+  });
 }

@@ -3,13 +3,21 @@
 import { useEffect, useRef, useState } from "react";
 import { EMPTY_CONTACT_VALUES } from "@/components/ContactFields";
 import CameraIcon from "@/components/CameraIcon";
+import ExtractionAttempts from "@/components/ExtractionAttempts";
 import ExtractedContactForm from "@/components/ExtractedContactForm";
 import { extractCardData } from "@/lib/extract-card";
+import { extractCardLocally } from "@/lib/local-ocr";
 import { shrinkImage } from "@/lib/shrink-image";
 
 // Beyond this, we warn that the analysis is taking longer than usual: the server retries on its own (new Gemini
-// attempts, then the OpenRouter fallback) when Gemini is overloaded, which can take almost a minute.
+// attempts, then the Groq and OpenRouter fallbacks) when Gemini is overloaded, which can take almost a minute.
 const SLOW_ANALYSIS_MS = 8000;
+
+// Starts a stopwatch: the function returned gives the seconds elapsed ("4.2").
+function startStopwatch() {
+  const startedAt = Date.now();
+  return () => ((Date.now() - startedAt) / 1000).toFixed(1);
+}
 
 // phase: "select" (image choice) -> "analyzing" -> "review" (pre-filled form) or "error".
 export default function CardImportPanel({
@@ -26,7 +34,9 @@ export default function CardImportPanel({
   const [selection, setSelection] = useState(null); // { file, url }
   const [phase, setPhase] = useState("select");
   const [extracted, setExtracted] = useState(EMPTY_CONTACT_VALUES);
-  const [extractError, setExtractError] = useState(null);
+  const [extractError, setExtractError] = useState(null); // { message, attempts }
+  const [isReadingLocally, setIsReadingLocally] = useState(false); // no AI available: reading in the browser
+  const [readBy, setReadBy] = useState(null); // { source, model, seconds, attempts }: what read the card
   const [isDragging, setIsDragging] = useState(false);
   const [fileError, setFileError] = useState(null);
   const [isSlow, setIsSlow] = useState(false);
@@ -102,16 +112,51 @@ export default function CardImportPanel({
     abortRef.current = controller;
     setExtractError(null);
     setIsSlow(false);
+    setIsReadingLocally(false);
+    setReadBy(null);
     setPhase("analyzing");
 
+    const elapsed = startStopwatch();
     try {
-      const data = await extractCardData(selection.file, controller.signal);
+      const { data, source, model, attempts } = await extractCardData(selection.file, controller.signal);
       setExtracted({ ...EMPTY_CONTACT_VALUES, ...data });
+      setReadBy({ source, model, seconds: elapsed(), attempts });
       setPhase("review");
     } catch (error) {
       if (error.name === "AbortError") return;
-      setExtractError(error.message);
+      const attempts = [...(error.attempts ?? [])];
+      if (error.serviceDown && (await readLocally(controller.signal, elapsed, attempts))) return;
+      if (controller.signal.aborted) return;
+      setExtractError({ message: error.message, attempts });
       setPhase("error");
+    }
+  }
+
+  // No AI provider answered: the card is read in the browser instead. Returns true if the form could be pre-filled.
+  // `attempts`: the AI models already tried; this reading is added to the list.
+  async function readLocally(signal, elapsed, attempts) {
+    const localElapsed = startStopwatch();
+    const record = (status, reason) =>
+      attempts.push({ source: "local", model: "Tesseract", status, reason, seconds: localElapsed() });
+    setIsReadingLocally(true);
+    try {
+      const data = await extractCardLocally(selection.file, signal);
+      if (signal.aborted) return false;
+      if (!data) {
+        record("failed", "text not readable enough");
+        return false;
+      }
+      record("success");
+      setExtracted({ ...EMPTY_CONTACT_VALUES, ...data });
+      setReadBy({ source: "local", model: "Tesseract", seconds: elapsed(), attempts });
+      setPhase("review");
+      return true;
+    } catch (error) {
+      if (!signal.aborted) {
+        console.warn("[local-ocr]", error);
+        record("failed", "could not run in this browser");
+      }
+      return false;
     }
   }
 
@@ -144,6 +189,7 @@ export default function CardImportPanel({
         file={selection.file}
         previewUrl={selection.url}
         initialValues={extracted}
+        readBy={readBy}
         onBack={() => setPhase("select")}
         onClose={onClose}
         onContactAdded={onContactAdded}
@@ -256,10 +302,15 @@ export default function CardImportPanel({
             </svg>
             <div>
               <p>Analysing...</p>
-              {isSlow && (
+              {isReadingLocally && (
                 <p className="mt-1 font-normal text-indigo-600">
-                  The analysis is taking longer than usual: the service is very busy, so new attempts (then a
-                  backup service) are started automatically. Thank you for your patience.
+                  The AI services are unavailable: the card is being read directly in your browser.
+                </p>
+              )}
+              {isSlow && !isReadingLocally && (
+                <p className="mt-1 font-normal text-indigo-600">
+                  The analysis is taking longer than usual: the service is very busy, so new attempts (then
+                  backup services) are started automatically. Thank you for your patience.
                 </p>
               )}
             </div>
@@ -272,7 +323,12 @@ export default function CardImportPanel({
             className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
           >
             <p className="font-medium">The card analysis failed.</p>
-            <p className="mt-1 text-red-600">{extractError}</p>
+            <p className="mt-1 text-red-600">{extractError.message}</p>
+            {extractError.attempts.length > 0 && (
+              <div className="mt-3">
+                <ExtractionAttempts attempts={extractError.attempts} />
+              </div>
+            )}
             <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"

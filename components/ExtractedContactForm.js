@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import ContactFields, { validateContactValues } from "@/components/ContactFields";
 import DuplicateContactModal from "@/components/DuplicateContactModal";
+import ExtractionAttempts, { ServiceBadge } from "@/components/ExtractionAttempts";
 import { insertContact, uploadCardImage } from "@/lib/contacts";
 import { findDuplicates } from "@/lib/duplicates";
 
@@ -11,6 +12,7 @@ export default function ExtractedContactForm({
   file,
   previewUrl,
   initialValues,
+  readBy, // { source, model, seconds, attempts }: what read the card
   onBack,
   onClose,
   onContactAdded,
@@ -90,10 +92,31 @@ export default function ExtractedContactForm({
               <p className="text-xs text-gray-500">
                 Information extracted automatically: check it and correct it if needed.
               </p>
+              {readBy && (
+                <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500">
+                  <ServiceBadge source={readBy.source} />
+                  <span className="break-all">{readBy.model}</span>
+                  <span>{readBy.seconds} s</span>
+                </p>
+              )}
             </div>
           </div>
 
+          {readBy?.source === "local" && (
+            <p
+              role="status"
+              className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800"
+            >
+              The AI services were unavailable, so the card was read in a simpler way. Check every field carefully.
+            </p>
+          )}
+
           <ContactFields values={values} onChange={handleChange} disabled={isSubmitting} />
+
+          {/* Only useful when something went wrong before the model that answered. */}
+          {readBy?.attempts.some(({ status }) => status !== "success") && (
+            <ExtractionAttempts attempts={readBy.attempts} />
+          )}
 
           {error && (
             <p
