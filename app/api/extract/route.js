@@ -1,7 +1,7 @@
 import { extractCard } from "@/lib/extraction-cascade";
 import { EXTRACTED_FIELDS } from "@/lib/extraction-shared";
 
-// The cascade (Gemini, then Groq, then OpenRouter) can take up to 55 s.
+// The cascade (Groq, then OpenRouter, then Gemini) can take up to 55 s.
 export const maxDuration = 60;
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;

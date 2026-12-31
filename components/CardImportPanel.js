@@ -9,8 +9,8 @@ import { extractCardData } from "@/lib/extract-card";
 import { extractCardLocally } from "@/lib/local-ocr";
 import { shrinkImage } from "@/lib/shrink-image";
 
-// Beyond this, we warn that the analysis is taking longer than usual: the server retries on its own (new Gemini
-// attempts, then the Groq and OpenRouter fallbacks) when Gemini is overloaded, which can take almost a minute.
+// Beyond this, we warn that the analysis is taking longer than usual: the server tries the services one after
+// the other (Groq, OpenRouter, then Gemini) when they are overloaded, which can take almost a minute.
 const SLOW_ANALYSIS_MS = 8000;
 
 // Starts a stopwatch: the function returned gives the seconds elapsed ("4.2").
